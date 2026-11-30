@@ -1,6 +1,7 @@
 import { useState, Suspense } from 'react'
 import { Routes, Route, HashRouter } from 'react-router-dom'
 import React from 'react'
+import UpdateToast from './components/UpdateToast'
 
 // 导入页面组件
 const HomePage = React.lazy(() => import('./pages/home-page'));
@@ -36,6 +37,7 @@ function App() {
           </Routes>
         </Suspense>
       </div>
+      <UpdateToast />
     </HashRouter>
   )
 }
