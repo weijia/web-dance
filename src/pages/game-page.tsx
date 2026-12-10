@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Canvas } from '@react-three/fiber';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import { GameScene } from '../components/game-scene';
+import { HandGestureOverlay, GESTURE_META } from '../components/gesture-display';
 import { useHandTracking } from '../hooks/use-hand-tracking';
 import { useAudioSync } from '../hooks/use-audio-sync';
 import { gameManager } from '../systems/game-manager';
@@ -95,6 +96,7 @@ const GamePage: React.FC = () => {
   const [autoAdjust, setAutoAdjust] = useState(true);
   const [song, setSong] = useState<any>(null);
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
+  const [showGesture, setShowGesture] = useState(true);
   const videoRef = useRef<HTMLVideoElement>(null);
   
   // 当视频元素可用时设置
@@ -106,7 +108,7 @@ const GamePage: React.FC = () => {
   }, [videoRef]);
   
   // 使用手部追踪钩子
-  const { handPosition, isTracking, confidence } = useHandTracking(videoElement);
+  const { handPosition, isTracking, confidence, gesture, landmarks } = useHandTracking(videoElement);
   
   // 使用音频同步钩子 - 只有当歌曲数据和节拍点都加载完成后才初始化
   const { 
@@ -206,6 +208,9 @@ const GamePage: React.FC = () => {
         case 'c':
           setShowControls(prev => !prev);
           break;
+        case 'g':
+          setShowGesture(prev => !prev);
+          break;
       }
     };
     
@@ -299,14 +304,14 @@ const GamePage: React.FC = () => {
   
   return (
     <div className="relative min-h-screen w-full bg-cyber-black overflow-hidden">
-      {/* 摄像头预览 */}
-      <div className="absolute top-4 left-4 w-32 h-24 z-10">
-        <video 
-          ref={videoRef}
-          playsInline 
-          muted
-          autoPlay
-          className="w-full h-full object-cover rounded border border-neon-blue"
+      {/* 手势显示：摄像头 + 骨架 + 当前手势 + 手势效果图例（隐藏时保持摄像头运行） */}
+      <div className={`absolute top-24 left-4 z-10 ${showGesture ? '' : 'hidden'}`}>
+        <HandGestureOverlay
+          videoRef={videoRef}
+          landmarks={landmarks}
+          gesture={gesture}
+          confidence={confidence}
+          isTracking={isTracking}
         />
       </div>
       
@@ -317,6 +322,7 @@ const GamePage: React.FC = () => {
             <GameScene 
               beatMap={beatPoints}
               handPosition={handPosition}
+              gesture={gesture}
               isPaused={isPaused || countdown !== null}
               onScoreUpdate={handleScoreUpdate}
               onJudgement={handleJudgement}
@@ -379,6 +385,27 @@ const GamePage: React.FC = () => {
             </div>
           </div>
           
+          {/* 当前手势提示：直接说明手势正在对画面做什么 */}
+          <AnimatePresence>
+            {gesture && (
+              <motion.div
+                key={gesture}
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+                className="absolute top-24 left-1/2 -translate-x-1/2 rounded-full px-4 py-1 text-sm font-bold"
+                style={{
+                  color: '#0a0a0f',
+                  backgroundColor: GESTURE_META[gesture].color,
+                  boxShadow: `0 0 16px ${GESTURE_META[gesture].color}`
+                }}
+              >
+                {GESTURE_META[gesture].label} · {GESTURE_META[gesture].effect}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          
           {/* 暂停按钮 */}
           <button 
             className="absolute top-4 right-4 cyber-button-sm pointer-events-auto"
@@ -417,6 +444,7 @@ const GamePage: React.FC = () => {
               <div className="text-xs">ESC: 暂停/继续</div>
               <div className="text-xs">P: 显示/隐藏性能</div>
               <div className="text-xs">C: 显示/隐藏控制提示</div>
+              <div className="text-xs">G: 显示/隐藏手势面板</div>
             </div>
           )}
           

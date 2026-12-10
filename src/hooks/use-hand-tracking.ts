@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { motionTracker, TrackingState } from '../systems/motion-tracker';
+import { motionTracker } from '../systems/motion-tracker';
+import type { TrackingState, HandLandmark, HandGesture } from '../systems/motion-tracker';
 
 // 手部追踪钩子函数
 export const useHandTracking = (videoElement: HTMLVideoElement | null = null) => {
@@ -8,8 +9,8 @@ export const useHandTracking = (videoElement: HTMLVideoElement | null = null) =>
   const [isTracking, setIsTracking] = useState(false);
   const [confidence, setConfidence] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [gesture, setGesture] = useState<string | null>(null);
-  const [landmarks, setLandmarks] = useState<any[] | null>(null);
+  const [gesture, setGesture] = useState<HandGesture | null>(null);
+  const [landmarks, setLandmarks] = useState<HandLandmark[] | null>(null);
   const trackerInitialized = useRef(false);
   
   // 初始化手部追踪
@@ -35,27 +36,14 @@ export const useHandTracking = (videoElement: HTMLVideoElement | null = null) =>
         console.log('useHandTracking: 注册状态更新回调');
         motionTracker.onUpdate((state: TrackingState) => {
           if (!isActive) return;
-          
-          // 不使用模拟数据，只使用真实的手部追踪数据
-          
+
           setHandPosition(state.handPosition);
           setIsTracking(state.isTracking);
           setConfidence(state.confidence);
           setError(state.error);
           setLandmarks(state.rawLandmarks);
-          
-          // 检测手势
-          const detectedGesture = motionTracker.detectGesture();
-          if (detectedGesture) {
-            setGesture(detectedGesture);
-          }
-          
-          // 调试输出
-          if (state.handPosition) {
-            console.log(`手部位置: x=${state.handPosition.x.toFixed(2)}, y=${state.handPosition.y.toFixed(2)}, z=${state.handPosition.z.toFixed(2)}, 置信度: ${(state.confidence * 100).toFixed(1)}%`);
-          } else {
-            console.log('未检测到手部位置');
-          }
+          // 手势由追踪系统内部做稳定化处理后下发，未识别时为空
+          setGesture(state.gesture);
         });
         
       } catch (err) {

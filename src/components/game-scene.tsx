@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Text, Sparkles, useTexture } from '@react-three/drei';
 import * as THREE from 'three';
@@ -9,11 +9,14 @@ import { BeatPoint } from '../systems/rhythm-engine';
 import { gameManager, JudgementResult } from '../systems/game-manager';
 import { effectsManager } from '../systems/effects-manager';
 import { performanceMonitor, PerformanceConfig } from '../systems/performance-monitor';
+import type { HandGesture } from '../systems/motion-tracker';
+import { GESTURE_META } from './gesture-display';
 
 // 游戏场景属性
 interface GameSceneProps {
   beatMap: BeatPoint[];
   handPosition: THREE.Vector3 | null;
+  gesture: HandGesture | null;
   isPaused: boolean;
   onScoreUpdate?: (score: number, combo: number, accuracy: number) => void;
   onJudgement?: (result: JudgementResult, position: THREE.Vector3) => void;
@@ -25,10 +28,20 @@ const TargetSphere: React.FC<{
   beat: BeatPoint;
   onHit?: () => void;
   quality: 'low' | 'medium' | 'high';
-}> = ({ beat, onHit, quality }) => {
+  gesture: HandGesture | null;
+  handPosition: THREE.Vector3 | null;
+  locked?: boolean;
+}> = ({ beat, onHit, quality, gesture, handPosition, locked = false }) => {
   const meshRef = useRef<THREE.Mesh>(null);
+  const ringRef = useRef<THREE.Mesh>(null);
   const [hovered, setHovered] = useState(false);
   const [hit, setHit] = useState(false);
+
+  // 目标点原始位置（不随手势变化）
+  const basePosition = useMemo(
+    () => new THREE.Vector3(beat.position.x, beat.position.y, beat.position.z),
+    [beat.position.x, beat.position.y, beat.position.z]
+  );
   
   // 根据质量设置调整细节
   const sphereSegments = quality === 'low' ? 16 : quality === 'medium' ? 24 : 32;
@@ -122,30 +135,81 @@ const TargetSphere: React.FC<{
     }
   }, [hovered, hit]);
   
-  // 脉动动画和时间相关的缩放
-  useFrame(() => {
-    if (meshRef.current && !hit) {
-      // 获取基于时间的缩放和透明度
-      const { scale, opacity } = calculateScale();
-      
-      // 应用缩放（如果没有悬停）
-      if (!hovered) {
-        meshRef.current.scale.set(scale, scale, scale);
+  // 脉动动画、时间缩放，以及手势对球体的作用
+  useFrame((state) => {
+    const mesh = meshRef.current;
+    if (!mesh || hit) return;
+
+    const { scale, opacity } = calculateScale();
+    const elapsed = state.clock.elapsedTime;
+
+    // 手势作用：默认回到原始位置，被手势"抓住/推开/旋切"时偏移
+    const position = basePosition.clone();
+    let gestureScale = 1;
+
+    if (handPosition) {
+      const distance = Math.hypot(basePosition.x - handPosition.x, basePosition.y - handPosition.y);
+      const dirX = basePosition.x - handPosition.x;
+      const dirY = basePosition.y - handPosition.y;
+      const dirLength = Math.hypot(dirX, dirY) || 1;
+
+      if (gesture === 'fist' && distance < 1.8) {
+        // 握拳：把附近球体吸向手心，并压缩体积
+        const pull = 1 - distance / 1.8;
+        position.lerp(
+          new THREE.Vector3(handPosition.x, handPosition.y, basePosition.z),
+          Math.min(0.85, pull * 1.2)
+        );
+        gestureScale = 1 - pull * 0.35;
+      } else if (gesture === 'open' && distance < 2.6) {
+        // 张开手掌：冲击波把球体推开并放大
+        const push = 1 - distance / 2.6;
+        position.x += (dirX / dirLength) * push * 0.5;
+        position.y += (dirY / dirLength) * push * 0.5;
+        gestureScale = 1 + push * 0.3;
+      } else if (gesture === 'peace' && distance < 2.2) {
+        // 剪刀手：光刃绕手部旋切，球体沿切向摆动
+        const tangent = Math.atan2(dirY, dirX) + Math.PI / 2;
+        const strength = (1 - distance / 2.2) * 0.35 * Math.sin(elapsed * 6);
+        position.x += Math.cos(tangent) * strength;
+        position.y += Math.sin(tangent) * strength;
+        gestureScale = 1 + Math.sin(elapsed * 8) * 0.12;
+      } else if (gesture === 'four' && distance < 2.8) {
+        // 四指张开：四向脉冲，球体被间歇性外推
+        const pulse = (Math.sin(elapsed * 4) * 0.5 + 0.5) * (1 - distance / 2.8);
+        position.x += (dirX / dirLength) * pulse * 0.6;
+        position.y += (dirY / dirLength) * pulse * 0.6;
+        gestureScale = 1 + pulse * 0.2;
+      } else if (gesture === 'point' && locked) {
+        // 指点：被锁定的球体轻微放大脉动
+        gestureScale = 1.1 + Math.sin(elapsed * 10) * 0.08;
       }
-      
-      // 应用透明度
-      if (meshRef.current.material instanceof THREE.Material) {
-        meshRef.current.material.opacity = opacity;
-      }
-      
-      // 获取当前游戏时间
-      const gameTime = performance.now() - (window as any).gameStartTime || 0;
-      
-      // 脉动旋转 - 低质量模式下减少计算
-      if (quality !== 'low' || gameTime % 2 === 0) {
-        meshRef.current.rotation.x = Math.sin(gameTime * 0.002) * 0.2;
-        meshRef.current.rotation.y = Math.sin(gameTime * 0.001) * 0.2;
-      }
+    }
+
+    mesh.position.copy(position);
+
+    const finalScale = scale * gestureScale;
+    mesh.scale.set(finalScale, finalScale, finalScale);
+
+    if (mesh.material instanceof THREE.Material) {
+      mesh.material.opacity = opacity;
+    }
+
+    // 被锁定时高亮
+    if (mesh.material instanceof THREE.MeshStandardMaterial) {
+      mesh.material.emissiveIntensity = locked ? 2.4 : hovered ? 2 : 1;
+    }
+
+    // 脉动旋转 - 低质量模式下减少计算
+    const gameTime = performance.now() - ((window as any).gameStartTime || 0);
+    if (quality !== 'low' || gameTime % 2 === 0) {
+      mesh.rotation.x = Math.sin(gameTime * 0.002) * 0.2;
+      mesh.rotation.y = Math.sin(gameTime * 0.001) * 0.2;
+    }
+
+    // 锁定环自转
+    if (ringRef.current) {
+      ringRef.current.rotation.z = elapsed * 3;
     }
   });
   
@@ -185,6 +249,13 @@ const TargetSphere: React.FC<{
           color={color} 
         />
       )}
+      {/* 指点手势锁定环 */}
+      {locked && (
+        <mesh ref={ringRef} rotation={[Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.42, 0.5, 32, 1, 0, Math.PI * 1.5]} />
+          <meshBasicMaterial color="#00f3ff" transparent opacity={0.9} side={THREE.DoubleSide} toneMapped={false} />
+        </mesh>
+      )}
     </mesh>
   );
 };
@@ -192,26 +263,51 @@ const TargetSphere: React.FC<{
 // 手部指示器组件
 const HandIndicator: React.FC<{ 
   position: THREE.Vector3,
-  quality: 'low' | 'medium' | 'high'
-}> = ({ position, quality }) => {
+  quality: 'low' | 'medium' | 'high',
+  gesture: HandGesture | null
+}> = ({ position, quality, gesture }) => {
   const meshRef = useRef<THREE.Mesh>(null);
+  const auraRef = useRef<THREE.Mesh>(null);
   const trailRef = useRef<THREE.Vector3[]>([]);
   
   // 根据质量调整轨迹长度
   const maxTrailLength = quality === 'low' ? 5 : quality === 'medium' ? 8 : 10;
-  
-  useFrame(() => {
+
+  // 手势决定颜色、核心球大小与光环强度
+  const gestureColor = gesture ? GESTURE_META[gesture].color : '#ff00ff';
+  const coreRadius =
+    gesture === 'fist' ? 0.07
+    : gesture === 'open' ? 0.15
+    : gesture === 'peace' ? 0.1
+    : gesture === 'four' ? 0.13
+    : 0.09;
+  const auraScale =
+    gesture === 'open' ? 2.2
+    : gesture === 'four' ? 1.7
+    : gesture === 'peace' ? 1.4
+    : gesture === 'fist' ? 0.8
+    : 1.1;
+
+  useFrame((state) => {
     if (meshRef.current) {
       // 平滑过渡到新位置
       meshRef.current.position.lerp(position, 0.3);
-      
+
       // 更新轨迹 - 低质量模式下减少更新频率
-      if (quality === 'low' && Math.random() > 0.5) return;
-      
-      trailRef.current.unshift(meshRef.current.position.clone());
-      if (trailRef.current.length > maxTrailLength) {
-        trailRef.current.pop();
+      if (!(quality === 'low' && Math.random() > 0.5)) {
+        trailRef.current.unshift(meshRef.current.position.clone());
+        if (trailRef.current.length > maxTrailLength) {
+          trailRef.current.pop();
+        }
       }
+    }
+
+    // 光环：张开类手势随呼吸脉动，握拳时收紧
+    if (auraRef.current) {
+      const pulse = 1 + Math.sin(state.clock.elapsedTime * (gesture === 'open' ? 4 : 2)) * 0.08;
+      const current = auraRef.current.scale.x;
+      const target = auraScale * pulse;
+      auraRef.current.scale.setScalar(current + (target - current) * 0.2);
     }
   });
   
@@ -219,17 +315,28 @@ const HandIndicator: React.FC<{
     <>
       {/* 手部指示器 */}
       <mesh ref={meshRef} position={position}>
-        <sphereGeometry args={[0.1, quality === 'low' ? 8 : 16, quality === 'low' ? 8 : 16]} />
-        <meshBasicMaterial color="#ff00ff" transparent opacity={0.7} />
+        <sphereGeometry args={[coreRadius, quality === 'low' ? 8 : 16, quality === 'low' ? 8 : 16]} />
+        <meshBasicMaterial color={gestureColor} transparent opacity={0.75} toneMapped={false} />
         {quality !== 'low' && (
           <Sparkles 
             count={quality === 'medium' ? 10 : 20} 
             scale={0.4} 
             size={2} 
             speed={0.3} 
-            color="#ff00ff" 
+            color={gestureColor} 
           />
         )}
+        {/* 手势光环：让用户直接看到当前手势的状态 */}
+        <mesh ref={auraRef} rotation={[Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[0.11, 0.14, 32]} />
+          <meshBasicMaterial
+            color={gestureColor}
+            transparent
+            opacity={gesture ? 0.75 : 0.25}
+            side={THREE.DoubleSide}
+            toneMapped={false}
+          />
+        </mesh>
       </mesh>
       
       {/* 轨迹 - 低质量模式下减少轨迹点 */}
@@ -242,7 +349,7 @@ const HandIndicator: React.FC<{
           >
             <sphereGeometry args={[1, quality === 'low' ? 4 : 8, quality === 'low' ? 4 : 8]} />
             <meshBasicMaterial 
-              color="#ff00ff" 
+              color={gestureColor} 
               transparent 
               opacity={0.5 * (1 - index / maxTrailLength)} 
             />
@@ -251,6 +358,35 @@ const HandIndicator: React.FC<{
       ))}
     </>
   );
+};
+
+// 指点手势的瞄准光束：从手部指向被锁定的节拍球
+const GestureBeam: React.FC<{ from: THREE.Vector3; to: THREE.Vector3 }> = ({ from, to }) => {
+  const lineObject = useMemo(() => {
+    const geometry = new THREE.BufferGeometry().setFromPoints([from, to]);
+    const material = new THREE.LineBasicMaterial({
+      color: '#00f3ff',
+      transparent: true,
+      opacity: 0.8,
+      toneMapped: false
+    });
+    const line = new THREE.Line(geometry, material);
+    line.frustumCulled = false;
+    return line;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      lineObject.geometry.dispose();
+      (lineObject.material as THREE.Material).dispose();
+    };
+  }, [lineObject]);
+
+  useFrame(() => {
+    lineObject.geometry.setFromPoints([from, to]);
+  });
+
+  return <primitive object={lineObject} />;
 };
 
 // 自定义文本组件 - 替代@react-three/drei的Text组件
@@ -589,6 +725,7 @@ const PerformanceMonitorUI: React.FC<{
 export const GameScene: React.FC<GameSceneProps> = ({ 
   beatMap, 
   handPosition,
+  gesture,
   isPaused,
   onScoreUpdate,
   onJudgement,
@@ -767,6 +904,30 @@ export const GameScene: React.FC<GameSceneProps> = ({
     setJudgementEffects(prev => prev.filter(effect => effect.id !== id));
   };
   
+  // 当前活跃节拍点，以及"指点"手势锁定的目标
+  const activeBeats = gameManager.getActiveBeats();
+  const lockBeat =
+    gesture === 'point' && handPosition && activeBeats.length > 0
+      ? activeBeats.reduce(
+          (best, beat) => {
+            const distance = Math.hypot(
+              beat.position.x - handPosition.x,
+              beat.position.y - handPosition.y
+            );
+            return distance < best.distance ? { beat, distance } : best;
+          },
+          { beat: activeBeats[0], distance: Number.POSITIVE_INFINITY }
+        )
+      : null;
+
+  const lockPosition = lockBeat
+    ? new THREE.Vector3(
+        lockBeat.beat.position.x,
+        lockBeat.beat.position.y,
+        lockBeat.beat.position.z
+      )
+    : null;
+
   // 根据渲染质量调整灯光
   const renderLights = () => {
     switch (renderQuality) {
@@ -813,11 +974,14 @@ export const GameScene: React.FC<GameSceneProps> = ({
       <BackgroundGrid quality={renderQuality} />
       
       {/* 活跃目标点 */}
-      {gameManager.getActiveBeats().map((beat, index) => (
+      {activeBeats.map((beat, index) => (
         <TargetSphere 
           key={`target-${beat.time}-${index}`}
           beat={beat}
           quality={renderQuality}
+          gesture={gesture}
+          handPosition={handPosition}
+          locked={lockBeat?.beat.time === beat.time}
           onHit={() => {
             // 实际的命中处理由游戏管理器负责
           }}
@@ -826,7 +990,12 @@ export const GameScene: React.FC<GameSceneProps> = ({
       
       {/* 手部指示器 */}
       {handPosition && (
-        <HandIndicator position={handPosition} quality={renderQuality} />
+        <HandIndicator position={handPosition} quality={renderQuality} gesture={gesture} />
+      )}
+
+      {/* 指点的瞄准光束 */}
+      {handPosition && lockPosition && (
+        <GestureBeam from={handPosition} to={lockPosition} />
       )}
       
       {/* 判定效果 */}

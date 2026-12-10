@@ -15,6 +15,23 @@ export interface HandTrackingResult {
   score: number;
 }
 
+// 手势类型
+export type HandGesture = 'point' | 'peace' | 'open' | 'fist' | 'four';
+
+// MediaPipe 手部关键点连接关系（21个关键点）
+export const HAND_CONNECTIONS: [number, number][] = [
+  [0, 1], [1, 2], [2, 3], [3, 4],        // 拇指
+  [0, 5], [5, 6], [6, 7], [7, 8],        // 食指
+  [5, 9], [9, 10], [10, 11], [11, 12],   // 中指
+  [9, 13], [13, 14], [14, 15], [15, 16], // 无名指
+  [13, 17], [17, 18], [18, 19], [19, 20],// 小指
+  [0, 17]                                // 手掌
+];
+
+// 手势稳定化参数
+const GESTURE_HOLD_MS = 200;   // 同一手势连续出现多久才确认
+const GESTURE_GRACE_MS = 350;  // 手势丢失后保持多久，避免识别抖动导致闪烁
+
 // 追踪状态类型
 export interface TrackingState {
   isTracking: boolean;
@@ -22,6 +39,7 @@ export interface TrackingState {
   error: string | null;
   handPosition: THREE.Vector3 | null;
   rawLandmarks: HandLandmark[] | null;
+  gesture: HandGesture | null;
 }
 
 // 动作追踪系统类
@@ -45,8 +63,14 @@ export class MotionTracker {
     confidence: 0,
     error: null,
     handPosition: null,
-    rawLandmarks: null
+    rawLandmarks: null,
+    gesture: null
   };
+
+  // 手势稳定化状态
+  private gestureCandidate: HandGesture | null = null;
+  private gestureCandidateSince: number = 0;
+  private gestureLostSince: number = 0;
 
   // 回调函数
   private onUpdateCallbacks: ((state: TrackingState) => void)[] = [];
@@ -233,10 +257,12 @@ export class MotionTracker {
    * @param result HandLandmarkerResult
    */
   private processResults(result: HandLandmarkerResult): void {
+    const now = performance.now();
+
     // 新版 API: result.landmarks 是二维数组 [handIndex][landmarkIndex]
     if (!result.landmarks || result.landmarks.length === 0) {
-      // 没有检测到手
-      console.log('no hand detected');
+      // 没有检测到手：手势按宽限期衰减
+      this.updateGestureStability(null, now);
       this.state.handPosition = null;
       this.state.confidence = 0;
       this.state.rawLandmarks = null;
@@ -262,12 +288,12 @@ export class MotionTracker {
       z: landmark.z
     }));
 
-    // 计算手腕位置（关键点0）
-    const wristPosition = new THREE.Vector3(
-      (landmarks[0].x * 2 - 1) * 2, // 转换到Three.js坐标系（-2到2）
-      -(landmarks[0].y * 2 - 1) * 1.5, // Y轴反转，范围-1.5到1.5
-      -2 - landmarks[0].z * 2 // Z轴深度，-2到-4
-    );
+    // 手腕位置（关键点0）映射到游戏演奏区
+    const playField = this.toPlayField(landmarks[0].x, landmarks[0].y);
+    const wristPosition = new THREE.Vector3(playField.x, playField.y, -2);
+
+    // 手势识别 + 稳定化
+    this.updateGestureStability(this.computeRawGesture(rawLandmarks), now);
 
     // 更新状态
     this.state.handPosition = wristPosition;
@@ -279,6 +305,55 @@ export class MotionTracker {
 
     // 在画布上绘制手部关键点（调试用）
     this.drawHandLandmarks(landmarks, handedness);
+  }
+
+  /**
+   * 把 MediaPipe 归一化坐标映射到游戏演奏区
+   * 摄像头画面左右与实际相反，因此 x 取反；y 映射到节拍球所在的纵向区间
+   * @param x 归一化 x（0~1）
+   * @param y 归一化 y（0~1）
+   */
+  private toPlayField(x: number, y: number): { x: number; y: number } {
+    return {
+      x: (0.5 - x) * 4,   // -2 ~ 2，与节拍球横向范围一致
+      y: 2.5 - y * 3      // -0.5 ~ 2.5，覆盖节拍球的纵向范围
+    };
+  }
+
+  /**
+   * 手势稳定化：候选手势需连续保持一段时间才确认，短暂丢失不会立刻清空
+   * @param raw 原始识别结果
+   * @param now 当前时间戳
+   */
+  private updateGestureStability(raw: HandGesture | null, now: number): void {
+    if (raw) {
+      this.gestureLostSince = 0;
+
+      if (raw !== this.gestureCandidate) {
+        this.gestureCandidate = raw;
+        this.gestureCandidateSince = now;
+      }
+
+      if (
+        this.state.gesture !== this.gestureCandidate &&
+        now - this.gestureCandidateSince >= GESTURE_HOLD_MS
+      ) {
+        this.state.gesture = this.gestureCandidate;
+      }
+      return;
+    }
+
+    this.gestureCandidate = null;
+    this.gestureCandidateSince = 0;
+
+    if (this.state.gesture) {
+      if (this.gestureLostSince === 0) {
+        this.gestureLostSince = now;
+      }
+      if (now - this.gestureLostSince >= GESTURE_GRACE_MS) {
+        this.state.gesture = null;
+      }
+    }
   }
 
   /**
@@ -307,24 +382,22 @@ export class MotionTracker {
       this.ctx!.fill();
     });
 
-    // 绘制连接线（新版 API 使用 HandLandmarker.HAND_CONNECTIONS）
+    // 绘制连接线
     this.ctx.beginPath();
-    if (HandLandmarker.HAND_CONNECTIONS) {
-      HandLandmarker.HAND_CONNECTIONS.forEach(([start, end]) => {
-        const startPoint = landmarks[start];
-        const endPoint = landmarks[end];
+    HAND_CONNECTIONS.forEach(([start, end]) => {
+      const startPoint = landmarks[start];
+      const endPoint = landmarks[end];
 
-        if (startPoint && endPoint) {
-          const startX = startPoint.x * this.canvas!.width;
-          const startY = startPoint.y * this.canvas!.height;
-          const endX = endPoint.x * this.canvas!.width;
-          const endY = endPoint.y * this.canvas!.height;
+      if (startPoint && endPoint) {
+        const startX = startPoint.x * this.canvas!.width;
+        const startY = startPoint.y * this.canvas!.height;
+        const endX = endPoint.x * this.canvas!.width;
+        const endY = endPoint.y * this.canvas!.height;
 
-          this.ctx!.moveTo(startX, startY);
-          this.ctx!.lineTo(endX, endY);
-        }
-      });
-    }
+        this.ctx!.moveTo(startX, startY);
+        this.ctx!.lineTo(endX, endY);
+      }
+    });
     this.ctx.stroke();
   }
 
@@ -445,6 +518,10 @@ export class MotionTracker {
     this.ctx = null;
     this.isInitialized = false;
     this.onUpdateCallbacks = [];
+    this.gestureCandidate = null;
+    this.gestureCandidateSince = 0;
+    this.gestureLostSince = 0;
+    this.state.gesture = null;
     console.log('MotionTracker.dispose: 资源清理完成');
   }
 
@@ -505,54 +582,59 @@ export class MotionTracker {
   }
 
   /**
-   * 检测手势
-   * @returns string | null 手势名称
+   * 检测手势（返回经稳定化处理后的手势）
+   * @returns HandGesture | null
    */
-  detectGesture(): string | null {
-    if (!this.state.rawLandmarks) return null;
+  detectGesture(): HandGesture | null {
+    return this.state.gesture;
+  }
 
-    const landmarks = this.state.rawLandmarks;
+  /**
+   * 获取当前稳定手势
+   */
+  getGesture(): HandGesture | null {
+    return this.state.gesture;
+  }
 
-    // 检测手指是否伸展
-    const isFingerExtended = (fingerTip: number, fingerPIP: number, fingerMCP: number): boolean => {
-      const tipPos = landmarks[fingerTip];
-      const pipPos = landmarks[fingerPIP];
-      const mcpPos = landmarks[fingerMCP];
+  /**
+   * 根据关键点计算原始手势（未做稳定化）
+   * @param landmarks 21个手部关键点
+   */
+  private computeRawGesture(landmarks: HandLandmark[]): HandGesture | null {
+    if (landmarks.length < 21) return null;
 
-      // 计算指尖到PIP的距离
-      const tipToPIP = Math.sqrt(
-        Math.pow(tipPos.x - pipPos.x, 2) +
-        Math.pow(tipPos.y - pipPos.y, 2)
-      );
-
-      // 计算PIP到MCP的距离
-      const PIPToMCP = Math.sqrt(
-        Math.pow(pipPos.x - mcpPos.x, 2) +
-        Math.pow(pipPos.y - mcpPos.y, 2)
-      );
-
-      // 如果指尖到PIP的距离大于PIP到MCP的距离，则认为手指伸展
-      return tipToPIP > PIPToMCP * 0.7;
+    const distance = (a: number, b: number) => {
+      const dx = landmarks[a].x - landmarks[b].x;
+      const dy = landmarks[a].y - landmarks[b].y;
+      const dz = landmarks[a].z - landmarks[b].z;
+      return Math.sqrt(dx * dx + dy * dy + dz * dz);
     };
 
-    // 检测各手指是否伸展
-    const isThumbExtended = isFingerExtended(4, 3, 2);
-    const isIndexExtended = isFingerExtended(8, 7, 6);
-    const isMiddleExtended = isFingerExtended(12, 11, 10);
-    const isRingExtended = isFingerExtended(16, 15, 14);
-    const isPinkyExtended = isFingerExtended(20, 19, 18);
+    // 指尖离手腕的距离明显大于指根(PIP)离手腕的距离，判定为该指伸展
+    const isExtended = (tip: number, pip: number, ratio = 1.15) =>
+      distance(tip, 0) > distance(pip, 0) * ratio;
+
+    const isThumbExtended = isExtended(4, 3, 1.05);
+    const isIndexExtended = isExtended(8, 7);
+    const isMiddleExtended = isExtended(12, 11);
+    const isRingExtended = isExtended(16, 15);
+    const isPinkyExtended = isExtended(20, 19);
+
+    const fourFingersFolded =
+      !isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended;
 
     // 识别手势
+    if (fourFingersFolded) {
+      return 'fist'; // 握拳（拇指状态不影响判定）
+    }
     if (isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
       return 'point'; // 食指指点
-    } else if (isIndexExtended && isMiddleExtended && !isRingExtended && !isPinkyExtended) {
+    }
+    if (isIndexExtended && isMiddleExtended && !isRingExtended && !isPinkyExtended) {
       return 'peace'; // 剪刀手
-    } else if (isThumbExtended && isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
-      return 'open'; // 张开手掌
-    } else if (!isThumbExtended && !isIndexExtended && !isMiddleExtended && !isRingExtended && !isPinkyExtended) {
-      return 'fist'; // 握拳
-    } else if (!isThumbExtended && isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
-      return 'four'; // 四指张开
+    }
+    if (isIndexExtended && isMiddleExtended && isRingExtended && isPinkyExtended) {
+      return isThumbExtended ? 'open' : 'four'; // 张开手掌 / 四指张开
     }
 
     return null; // 无法识别的手势

@@ -346,41 +346,52 @@ export class GameManager {
    * 检测手部与节拍点的碰撞
    */
   private checkHandCollisions(): void {
-    // 获取手部位置
-    const handPosition = motionTracker.getState().handPosition;
+    // 获取手部位置与当前手势
+    const trackingState = motionTracker.getState();
+    const handPosition = trackingState.handPosition;
     if (!handPosition) return;
-    
+
+    // 手势改变判定范围：握拳抓取范围最大，指点最精准
+    const gestureRadiusMultiplier: Record<string, number> = {
+      fist: 2.2,
+      open: 1.8,
+      four: 1.6,
+      peace: 1.4,
+      point: 1.1
+    };
+    const radiusMultiplier = trackingState.gesture
+      ? gestureRadiusMultiplier[trackingState.gesture] ?? 1
+      : 1;
+
     // 获取当前游戏时间
     const gameTime = performance.now() - this.gameStartTime;
-    
+
     // 检查每个活跃节拍点
     this.activeBeats.forEach(beat => {
       // 如果已经处理过，跳过
       if (this.processedBeats.has(beat.time)) return;
-      
+
       // 计算时间差
       const timeDiff = Math.abs(gameTime - beat.time);
-      
+
       // 检查是否在判定时间窗口内
       if (timeDiff <= JUDGEMENT_WINDOWS.good) {
-        // 计算空间距离
-        const beatPosition = new THREE.Vector3(
-          beat.position.x,
-          beat.position.y,
-          beat.position.z
+        // 手部在镜头平面、节拍球在场景深处，按屏幕平面距离判定
+        const distance = Math.hypot(
+          handPosition.x - beat.position.x,
+          handPosition.y - beat.position.y
         );
-        const distance = handPosition.distanceTo(beatPosition);
-        
+
         // 判定结果
         let result: JudgementResult = null;
-        
-        // 检查是否命中
-        if (distance <= JUDGEMENT_DISTANCES.perfect && timeDiff <= JUDGEMENT_WINDOWS.perfect) {
+
+        // 检查是否命中（受手势影响）
+        if (distance <= JUDGEMENT_DISTANCES.perfect * radiusMultiplier && timeDiff <= JUDGEMENT_WINDOWS.perfect) {
           result = 'perfect';
-        } else if (distance <= JUDGEMENT_DISTANCES.good && timeDiff <= JUDGEMENT_WINDOWS.good) {
+        } else if (distance <= JUDGEMENT_DISTANCES.good * radiusMultiplier && timeDiff <= JUDGEMENT_WINDOWS.good) {
           result = 'good';
         }
-        
+
         // 如果命中，处理结果
         if (result) {
           this.processHit(beat, result);
