@@ -44,7 +44,7 @@ export const HandGestureOverlay: React.FC<HandGestureOverlayProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
-  // 在画布上绘制手部骨架，与镜像后的摄像头画面保持对齐
+  // 在画布上绘制手部骨架；画面按「照镜子」镜像显示，x 同步翻转才能和画面里的手对齐
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -56,7 +56,7 @@ export const HandGestureOverlay: React.FC<HandGestureOverlayProps> = ({
     if (!landmarks || landmarks.length < 21) return;
 
     const color = gesture ? GESTURE_META[gesture].color : '#00f3ff';
-    const toX = (x: number) => x * canvas.width;
+    const toX = (x: number) => (1 - x) * canvas.width; // 镜像：左手显示在左侧
     const toY = (y: number) => y * canvas.height;
 
     // 骨架连线
@@ -101,6 +101,8 @@ export const HandGestureOverlay: React.FC<HandGestureOverlayProps> = ({
           muted
           autoPlay
           className="absolute inset-0 h-full w-full object-cover"
+          // 照镜子式镜像：左手出现在画面左侧，和玩家自己的左右手一致
+          style={{ transform: 'scaleX(-1)' }}
         />
         <canvas
           ref={canvasRef}

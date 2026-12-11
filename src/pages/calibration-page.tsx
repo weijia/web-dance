@@ -90,9 +90,9 @@ const CalibrationPage: React.FC = () => {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
     
-    // 绘制关键点
+    // 绘制关键点（画面已镜像，x 翻转后才与画面里的手对齐）
     landmarks.forEach((landmark: any) => {
-      const x = landmark.x * canvasRef.current!.width;
+      const x = (1 - landmark.x) * canvasRef.current!.width;
       const y = landmark.y * canvasRef.current!.height;
       
       ctx.beginPath();
@@ -139,9 +139,9 @@ const CalibrationPage: React.FC = () => {
   const connectPoints = (ctx: CanvasRenderingContext2D, point1: any, point2: any) => {
     if (!point1 || !point2 || !canvasRef.current) return;
     
-    const x1 = point1.x * canvasRef.current.width;
+    const x1 = (1 - point1.x) * canvasRef.current.width;
     const y1 = point1.y * canvasRef.current.height;
-    const x2 = point2.x * canvasRef.current.width;
+    const x2 = (1 - point2.x) * canvasRef.current.width;
     const y2 = point2.y * canvasRef.current.height;
     
     ctx.beginPath();
@@ -325,6 +325,8 @@ const CalibrationPage: React.FC = () => {
             playsInline 
             muted
             className="absolute inset-0 w-full h-full object-cover opacity-50"
+            // 照镜子式镜像：左手出现在画面左侧
+            style={{ transform: 'scaleX(-1)' }}
           />
           <canvas 
             ref={canvasRef}
