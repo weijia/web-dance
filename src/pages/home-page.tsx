@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
+import UpdateCheckButton from '../components/update-check-button'
 
 const HomePage = () => {
   const [isLoaded, setIsLoaded] = useState(false)
@@ -18,6 +19,11 @@ const HomePage = () => {
     <div className="relative min-h-screen w-full flex flex-col items-center justify-center bg-cyber-black overflow-hidden">
       {/* 背景网格 */}
       <div className="absolute inset-0 bg-cyber-grid opacity-20"></div>
+
+      {/* 手动检查更新入口 */}
+      <div className="absolute right-4 top-4 z-20">
+        <UpdateCheckButton />
+      </div>
       
       {/* 动态光效 */}
       <div className="absolute top-1/4 -left-20 w-40 h-40 rounded-full bg-neon-blue opacity-20 blur-3xl"></div>

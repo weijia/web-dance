@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { RefreshCw } from 'lucide-react'
+import { applyUpdate } from '../lib/update-check'
 
 // 去重标志，防止 updatefound / updated 重复触发通知
 let updateAvailable = false
@@ -44,17 +45,9 @@ export default function UpdateToast() {
   }, [])
 
   const handleRefresh = async () => {
-    const reg = await navigator.serviceWorker.ready
-    const newWorker = reg.waiting
-    if (newWorker) {
-      // 发送消息让新 SW 跳过等待 —— 需要自定义 SW 监听此消息
-      newWorker.postMessage({ type: 'SKIP_WAITING' })
-      // 新 SW 激活后刷新页面
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        window.location.reload()
-      })
-    }
     setShow(false)
+    // 有等待中的 Worker 就走 SKIP_WAITING，没有则注销 SW + 清缓存后重载
+    await applyUpdate()
   }
 
   if (!show) return null

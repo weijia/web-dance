@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import UpdateCheckButton from '../components/update-check-button';
 
 // 歌曲数据类型
 interface Song {
@@ -104,7 +105,9 @@ const SongSelectPage: React.FC = () => {
           </div>
         </Link>
         <h1 className="text-2xl font-bold neon-text-blue">选择歌曲</h1>
-        <div className="w-20"></div> {/* 占位，保持标题居中 */}
+        <div className="w-20 flex justify-end">
+          <UpdateCheckButton />
+        </div>
       </motion.div>
       
       {/* 歌曲列表 */}
