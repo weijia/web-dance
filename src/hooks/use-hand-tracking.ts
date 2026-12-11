@@ -21,6 +21,11 @@ export const useHandTracking = (videoElement: HTMLVideoElement | null = null) =>
       try {
         console.log('useHandTracking: 开始初始化手部追踪');
         
+        // 画面元素可能后挂载，先让视频元素接上已有的摄像头流
+        if (videoElement) {
+          motionTracker.attachVideo(videoElement);
+        }
+
         // 检查是否已经初始化
         if (trackerInitialized.current) {
           console.log('useHandTracking: 追踪器已经初始化，跳过');

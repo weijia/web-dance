@@ -198,11 +198,8 @@ export class GameManager {
         console.error('音频加载失败:', error);
       });
     
-    // 开始手部追踪
-    motionTracker.initialize()
-      .catch(error => {
-        console.error('手部追踪初始化失败:', error);
-      });
+    // 手部追踪由页面里的 useHandTracking 负责初始化与释放，
+    // 这里不要再调用 motionTracker.initialize()，否则会另建隐藏 video 抢走摄像头流
   }
   
   /**
@@ -253,9 +250,7 @@ export class GameManager {
     // 停止音频
     audioSystem.stop();
     
-    // 停止手部追踪
-    motionTracker.dispose();
-    
+    // 手部追踪的生命周期归页面 hook 管理，这里只停止判定，不销毁追踪器
     // 计算最终准确率
     this.calculateFinalAccuracy();
     
@@ -682,8 +677,8 @@ export class GameManager {
     // 停止音频
     audioSystem.dispose();
     
-    // 停止手部追踪
-    motionTracker.dispose();
+    // 注意：不要在这里 dispose 手部追踪器，
+    // 它由 useHandTracking 持有，误销毁会清空回调、让游戏页收不到关键点
     
     // 清理特效
     effectsManager.dispose();

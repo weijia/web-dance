@@ -101,14 +101,12 @@ export const HandGestureOverlay: React.FC<HandGestureOverlayProps> = ({
           muted
           autoPlay
           className="absolute inset-0 h-full w-full object-cover"
-          style={{ transform: 'scaleX(-1)' }}
         />
         <canvas
           ref={canvasRef}
           width={320}
           height={240}
           className="absolute inset-0 h-full w-full object-cover"
-          style={{ transform: 'scaleX(-1)' }}
         />
 
         {/* 手势标签 */}
@@ -129,6 +127,11 @@ export const HandGestureOverlay: React.FC<HandGestureOverlayProps> = ({
               {meta ? meta.label : isTracking ? '识别中…' : '等待手部'}
             </motion.div>
           </AnimatePresence>
+        </div>
+
+        {/* 关键点状态：确认手部数据是否真的进来了 */}
+        <div className="absolute right-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-gray-200">
+          {landmarks && landmarks.length >= 21 ? `${landmarks.length}/21 关键点` : '无关键点'}
         </div>
 
         {/* 置信度 */}

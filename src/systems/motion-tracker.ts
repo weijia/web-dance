@@ -50,6 +50,7 @@ export class MotionTracker {
   private mediaStream: MediaStream | null = null;
   private handLandmarker: HandLandmarker | null = null;
   private isInitialized: boolean = false;
+  private initPromise: Promise<void> | null = null;
   private isProcessing: boolean = false;
   private lastProcessTime: number = 0;
   private processingInterval: number = 30; // 每30ms处理一次（约33fps）
@@ -81,15 +82,55 @@ export class MotionTracker {
    * @returns Promise<void>
    */
   async initialize(videoElement?: HTMLVideoElement): Promise<void> {
+    // 已经有画面元素时先绑定，避免重复创建隐藏 video 抢走摄像头流
+    if (videoElement) {
+      this.attachVideo(videoElement);
+    }
+
+    // 正在初始化时复用同一个流程，避免并发申请摄像头、重复加载模型
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+
+    if (this.isInitialized) return;
+
+    this.initPromise = this.doInitialize(videoElement);
+    try {
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  /**
+   * 把已有的摄像头流绑定到一个视频元素上
+   * 页面上的 video 元素可能后挂载，这里保证它拿到同一路流
+   */
+  attachVideo(videoElement: HTMLVideoElement): void {
+    if (this.video !== videoElement) {
+      this.video = videoElement;
+    }
+
+    if (this.mediaStream && videoElement.srcObject !== this.mediaStream) {
+      try {
+        videoElement.srcObject = this.mediaStream;
+        void videoElement.play().catch(() => undefined);
+      } catch (error) {
+        console.error('绑定摄像头流失败:', error);
+      }
+    }
+  }
+
+  private async doInitialize(videoElement?: HTMLVideoElement): Promise<void> {
     if (this.isInitialized) return;
 
     try {
       console.log('MotionTracker.initialize: 开始初始化');
 
       // 创建视频元素
-      if (videoElement) {
+      if (videoElement || this.video) {
         console.log('MotionTracker.initialize: 使用提供的视频元素');
-        this.video = videoElement;
+        this.video = videoElement || this.video;
       } else {
         console.log('MotionTracker.initialize: 创建新的视频元素');
         this.video = document.createElement('video');
@@ -309,13 +350,13 @@ export class MotionTracker {
 
   /**
    * 把 MediaPipe 归一化坐标映射到游戏演奏区
-   * 摄像头画面左右与实际相反，因此 x 取反；y 映射到节拍球所在的纵向区间
+   * 画面不做镜像，因此 x 直接按画面方向映射；y 映射到节拍球所在的纵向区间
    * @param x 归一化 x（0~1）
    * @param y 归一化 y（0~1）
    */
   private toPlayField(x: number, y: number): { x: number; y: number } {
     return {
-      x: (0.5 - x) * 4,   // -2 ~ 2，与节拍球横向范围一致
+      x: (x - 0.5) * 4,   // -2 ~ 2，与摄像头画面方向一致（不镜像）
       y: 2.5 - y * 3      // -0.5 ~ 2.5，覆盖节拍球的纵向范围
     };
   }
@@ -517,6 +558,7 @@ export class MotionTracker {
     this.canvas = null;
     this.ctx = null;
     this.isInitialized = false;
+    this.initPromise = null;
     this.onUpdateCallbacks = [];
     this.gestureCandidate = null;
     this.gestureCandidateSince = 0;
