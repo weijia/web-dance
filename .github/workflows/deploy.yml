@@ -1,9 +1,11 @@
 name: "Auto Deploy to WebDAV"
 
 # 触发规则（对应 my-skills/auto-deploy）：
-#   - 推 main         → 新建一个「日期时间目录」并在最后更新 latest/
-#   - 推 v* tag       → 覆盖式写 release/，同时更新 latest/
-#   - 手动 dispatch   → 同「推 main」
+#   - 推 main        → action 自动新建时间戳目录 + 刷新 latest/
+#   - 推 v* tag      → action 写入固定 release/ 目录 + 刷新 latest/
+#   - 手动 dispatch  → 同「推 main」
+# 目录名、latest 复制、旧版本清理都在 weijia/action-upload-webdav 内部完成，
+# 这里不重复实现，只负责「什么时候跑」和「构建版本信息」。
 on:
   workflow_dispatch:
   push:
@@ -29,10 +31,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 需要提交时间等信息
+          # action 内部用 `git describe --tags --exact-match` 判断该走 release/ 还是时间戳目录，
+          # 浅克隆拿不到 tag 会误判成「无 tag」，所以必须取全量历史
+          fetch-depth: 0
 
-      # ========== 版本信息 + 上传目录 ==========
-      # 注意：不能简单用 ${GITHUB_REF#refs/tags/} 当版本号 —— 分支推送时它不会匹配，
+      # ========== 版本信息（只服务于 version.json / 页面更新检测） ==========
+      # 注意：不能直接用 ${GITHUB_REF#refs/tags/} 当版本号 —— 分支推送时它不匹配前缀，
       # 会把 "refs/heads/main" 原样当成版本号塞进 version.json。
       - name: Resolve version info
         id: meta
@@ -40,18 +44,14 @@ jobs:
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            UPLOAD_DIR="release"
           else
             TAG=""
-            UPLOAD_DIR="$(date -u +%Y-%m-%dT%H-%M-%S)"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "upload_dir=$UPLOAD_DIR" >> "$GITHUB_OUTPUT"
           echo "build_time=$(git log -1 --format=%ci HEAD)" >> "$GITHUB_OUTPUT"
           echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
           echo "📦 tag: ${TAG:-<分支构建，版本取 branch-sha>}"
-          echo "📁 upload dir: $UPLOAD_DIR"
           echo "🕐 commit time: $(git log -1 --format=%ci HEAD)"
           echo "🔨 commit: ${GITHUB_SHA::7}"
 
@@ -73,12 +73,12 @@ jobs:
           VITE_APP_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
           VITE_APP_COMMIT_SHA: ${{ steps.meta.outputs.sha }}
 
-      # ========== 部署到 WebDAV ==========
-      # action-upload-webdav 目录规则：
-      #   upload-directory 显式指定优先；否则有 tag → release（覆盖式），无 tag → 时间戳目录
-      #   copy-to-latest: true → 额外复制一份到 webdav-root/latest/（先清空）
-      #   keep-versions: 保留的历史目录数量，超出按创建时间删最旧（0 = 不清理）
-      # 日志里 "Failed to delete ... 404" 是清理 latest/ 时删不存在的文件，属正常噪声。
+      # ========== 部署到 WebDAV（目录规则由 action 自带） ==========
+      #  - 当前 commit 有 tag → 覆盖 release/
+      #  - 无 tag             → 新建 ISO 时间戳目录（如 2026-12-11T02-20-15-123Z）
+      #  - copy-to-latest     → 默认 true，先清空再写 webdav-root/latest/
+      #  - keep-versions      → 默认 5，超出按目录创建时间删最旧（0 = 不清理）
+      # 只有在需要固定目录名时才传 upload-directory 覆盖上述规则。
       - name: Upload to WebDAV
         id: upload
         uses: weijia/action-upload-webdav@v1.2.0
@@ -88,9 +88,6 @@ jobs:
           webdav-password: ${{ secrets.WEBDAV_PASSWORD }}
           webdav-root: online/${{ github.event.repository.name }}
           source-directory: ./dist
-          upload-directory: ${{ steps.meta.outputs.upload_dir }}
-          copy-to-latest: 'true'
-          keep-versions: '5'
 
       - name: Report
         run: |
