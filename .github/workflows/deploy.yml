@@ -1,40 +1,59 @@
-name: "Auto Deploy with Version"
+name: "Auto Deploy to WebDAV"
+
+# 触发规则（对应 my-skills/auto-deploy）：
+#   - 推 main         → 新建一个「日期时间目录」并在最后更新 latest/
+#   - 推 v* tag       → 覆盖式写 release/，同时更新 latest/
+#   - 手动 dispatch   → 同「推 main」
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+
 permissions:
   contents: read
+
+# 串行执行：分支推送和标签推送可能同时排队，两个 run 都会先清空再重写 latest/，
+# 并发跑会互相覆盖成半成品，所以只排队、不取消
 concurrency:
-  group: "deploy"
-  cancel-in-progress: true
+  group: "webdav-deploy"
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # 需要提交时间等信息
 
-      # ========== 获取版本信息 ==========
-      - name: Get version info
-        id: version
+      # ========== 版本信息 + 上传目录 ==========
+      # 注意：不能简单用 ${GITHUB_REF#refs/tags/} 当版本号 —— 分支推送时它不会匹配，
+      # 会把 "refs/heads/main" 原样当成版本号塞进 version.json。
+      - name: Resolve version info
+        id: meta
         run: |
-          TAG=${GITHUB_REF#refs/tags/}
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            UPLOAD_DIR="release"
+          else
+            TAG=""
+            UPLOAD_DIR="$(date -u +%Y-%m-%dT%H-%M-%S)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "upload_dir=$UPLOAD_DIR" >> "$GITHUB_OUTPUT"
+          echo "build_time=$(git log -1 --format=%ci HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-          # 获取 tag 的创建时间
-          TAG_DATE=$(git log -1 --format=%ci $TAG 2>/dev/null || date -u +"%Y-%m-%d %H:%M:%S")
-          echo "build_time=$TAG_DATE" >> $GITHUB_OUTPUT
-
-          # 获取 commit SHA
-          echo "sha=${GITHUB_SHA::7}" >> $GITHUB_OUTPUT
-
-          echo "📦 Version: $TAG"
-          echo "🕐 Build Time: $TAG_DATE"
-          echo "🔨 Commit: ${GITHUB_SHA::7}"
+          echo "📦 tag: ${TAG:-<分支构建，版本取 branch-sha>}"
+          echo "📁 upload dir: $UPLOAD_DIR"
+          echo "🕐 commit time: $(git log -1 --format=%ci HEAD)"
+          echo "🔨 commit: ${GITHUB_SHA::7}"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -45,19 +64,23 @@ jobs:
         run: npm ci
 
       # ========== 构建（注入版本信息） ==========
+      # VITE_APP_VERSION 为空时，scripts/generate-version.js 会回退成 <branch>-<sha>，
+      # 保证 version.json 里的 sha 每次都变，页面侧的更新检测才能发现新版本。
       - name: Build the project
         run: npm run build
         env:
-          VITE_APP_VERSION: ${{ steps.version.outputs.tag }}
-          VITE_APP_BUILD_TIME: ${{ steps.version.outputs.build_time }}
-          VITE_APP_COMMIT_SHA: ${{ steps.version.outputs.sha }}
+          VITE_APP_VERSION: ${{ steps.meta.outputs.tag }}
+          VITE_APP_BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+          VITE_APP_COMMIT_SHA: ${{ steps.meta.outputs.sha }}
 
       # ========== 部署到 WebDAV ==========
-      # action-upload-webdav 自动目录规则（见 docs/webdav-deploy-spec.md）：
-      # - 有 git tag 时 → 使用 "release" 目录
-      # - 无 git tag 时 → 使用 ISO 时间戳目录 (如 2026-06-06T02-30-00)
-      # - copy-to-latest: true → 同时在 webdav-root 下创建 latest/ 目录
+      # action-upload-webdav 目录规则：
+      #   upload-directory 显式指定优先；否则有 tag → release（覆盖式），无 tag → 时间戳目录
+      #   copy-to-latest: true → 额外复制一份到 webdav-root/latest/（先清空）
+      #   keep-versions: 保留的历史目录数量，超出按创建时间删最旧（0 = 不清理）
+      # 日志里 "Failed to delete ... 404" 是清理 latest/ 时删不存在的文件，属正常噪声。
       - name: Upload to WebDAV
+        id: upload
         uses: weijia/action-upload-webdav@v1.2.0
         with:
           webdav-url: ${{ secrets.WEBDAV_URL }}
@@ -65,4 +88,11 @@ jobs:
           webdav-password: ${{ secrets.WEBDAV_PASSWORD }}
           webdav-root: online/${{ github.event.repository.name }}
           source-directory: ./dist
+          upload-directory: ${{ steps.meta.outputs.upload_dir }}
           copy-to-latest: 'true'
+          keep-versions: '5'
+
+      - name: Report
+        run: |
+          echo "上传目录：${{ steps.upload.outputs.upload-url }}"
+          echo "最新地址：${{ steps.upload.outputs.latest-url }}"
