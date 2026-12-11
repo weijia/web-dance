@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FilesetResolver, HandLandmarker, HandLandmarkerResult } from '@mediapipe/tasks-vision';
+import { PLAY_Z, landmarkToPlayField } from './play-field';
 
 // 手部关键点类型
 export interface HandLandmark {
@@ -330,8 +331,9 @@ export class MotionTracker {
     }));
 
     // 手腕位置（关键点0）映射到游戏演奏区
+    // z 与节拍球同平面，避免深度不同造成的视差（否则"看着对上了其实判不中"）
     const playField = this.toPlayField(landmarks[0].x, landmarks[0].y);
-    const wristPosition = new THREE.Vector3(playField.x, playField.y, -2);
+    const wristPosition = new THREE.Vector3(playField.x, playField.y, PLAY_Z);
 
     // 手势识别 + 稳定化
     this.updateGestureStability(this.computeRawGesture(rawLandmarks), now);
@@ -350,16 +352,13 @@ export class MotionTracker {
 
   /**
    * 把 MediaPipe 归一化坐标映射到游戏演奏区
-   * 摄像头画面按「照镜子」镜像显示（左手出现在画面左侧），
-   * 所以 x 要跟着翻转，保证手往右移动时屏幕上的物体也往右走
+   * 画面按「照镜子」镜像显示（左手出现在画面左侧），
+   * 映射范围取演奏区的实际半高/半宽，保证手能触达整个屏幕
    * @param x 归一化 x（0~1）
    * @param y 归一化 y（0~1）
    */
   private toPlayField(x: number, y: number): { x: number; y: number } {
-    return {
-      x: (0.5 - x) * 4,   // -2 ~ 2，与镜像后的画面方向一致
-      y: 2.5 - y * 3      // -0.5 ~ 2.5，覆盖节拍球的纵向范围
-    };
+    return landmarkToPlayField(x, y, 0.92);
   }
 
   /**

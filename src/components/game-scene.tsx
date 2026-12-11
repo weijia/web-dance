@@ -11,6 +11,7 @@ import { effectsManager } from '../systems/effects-manager';
 import { performanceMonitor, PerformanceConfig } from '../systems/performance-monitor';
 import type { HandGesture } from '../systems/motion-tracker';
 import { GESTURE_META } from './gesture-display';
+import { GESTURE_RADIUS_SCALE } from '../systems/play-field';
 
 // 游戏场景属性
 interface GameSceneProps {
@@ -153,32 +154,35 @@ const TargetSphere: React.FC<{
       const dirY = basePosition.y - handPosition.y;
       const dirLength = Math.hypot(dirX, dirY) || 1;
 
-      if (gesture === 'fist' && distance < 1.8) {
+      // 作用半径与位移量都按演奏区尺寸折算，否则取景变小后一个手势会波及全屏
+      const R = GESTURE_RADIUS_SCALE;
+
+      if (gesture === 'fist' && distance < 1.8 * R) {
         // 握拳：把附近球体吸向手心，并压缩体积
-        const pull = 1 - distance / 1.8;
+        const pull = 1 - distance / (1.8 * R);
         position.lerp(
           new THREE.Vector3(handPosition.x, handPosition.y, basePosition.z),
           Math.min(0.85, pull * 1.2)
         );
         gestureScale = 1 - pull * 0.35;
-      } else if (gesture === 'open' && distance < 2.6) {
+      } else if (gesture === 'open' && distance < 2.6 * R) {
         // 张开手掌：冲击波把球体推开并放大
-        const push = 1 - distance / 2.6;
-        position.x += (dirX / dirLength) * push * 0.5;
-        position.y += (dirY / dirLength) * push * 0.5;
+        const push = 1 - distance / (2.6 * R);
+        position.x += (dirX / dirLength) * push * 0.5 * R;
+        position.y += (dirY / dirLength) * push * 0.5 * R;
         gestureScale = 1 + push * 0.3;
-      } else if (gesture === 'peace' && distance < 2.2) {
+      } else if (gesture === 'peace' && distance < 2.2 * R) {
         // 剪刀手：光刃绕手部旋切，球体沿切向摆动
         const tangent = Math.atan2(dirY, dirX) + Math.PI / 2;
-        const strength = (1 - distance / 2.2) * 0.35 * Math.sin(elapsed * 6);
+        const strength = (1 - distance / (2.2 * R)) * 0.35 * R * Math.sin(elapsed * 6);
         position.x += Math.cos(tangent) * strength;
         position.y += Math.sin(tangent) * strength;
         gestureScale = 1 + Math.sin(elapsed * 8) * 0.12;
-      } else if (gesture === 'four' && distance < 2.8) {
+      } else if (gesture === 'four' && distance < 2.8 * R) {
         // 四指张开：四向脉冲，球体被间歇性外推
-        const pulse = (Math.sin(elapsed * 4) * 0.5 + 0.5) * (1 - distance / 2.8);
-        position.x += (dirX / dirLength) * pulse * 0.6;
-        position.y += (dirY / dirLength) * pulse * 0.6;
+        const pulse = (Math.sin(elapsed * 4) * 0.5 + 0.5) * (1 - distance / (2.8 * R));
+        position.x += (dirX / dirLength) * pulse * 0.6 * R;
+        position.y += (dirY / dirLength) * pulse * 0.6 * R;
         gestureScale = 1 + pulse * 0.2;
       } else if (gesture === 'point' && locked) {
         // 指点：被锁定的球体轻微放大脉动
@@ -276,11 +280,11 @@ const HandIndicator: React.FC<{
   // 手势决定颜色、核心球大小与光环强度
   const gestureColor = gesture ? GESTURE_META[gesture].color : '#ff00ff';
   const coreRadius =
-    gesture === 'fist' ? 0.07
-    : gesture === 'open' ? 0.15
-    : gesture === 'peace' ? 0.1
-    : gesture === 'four' ? 0.13
-    : 0.09;
+    gesture === 'fist' ? 0.11
+    : gesture === 'open' ? 0.22
+    : gesture === 'peace' ? 0.15
+    : gesture === 'four' ? 0.19
+    : 0.14;
   const auraScale =
     gesture === 'open' ? 2.2
     : gesture === 'four' ? 1.7
@@ -328,7 +332,7 @@ const HandIndicator: React.FC<{
         )}
         {/* 手势光环：让用户直接看到当前手势的状态 */}
         <mesh ref={auraRef} rotation={[Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[0.11, 0.14, 32]} />
+          <ringGeometry args={[0.17, 0.21, 32]} />
           <meshBasicMaterial
             color={gestureColor}
             transparent

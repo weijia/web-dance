@@ -8,6 +8,7 @@ import { useHandTracking } from '../hooks/use-hand-tracking';
 import { useAudioSync } from '../hooks/use-audio-sync';
 import { gameManager } from '../systems/game-manager';
 import { performanceMonitor } from '../systems/performance-monitor';
+import { CAMERA_FOV, CAMERA_Z, randomPlayPosition } from '../systems/play-field';
 
 // 模拟歌曲数据
 const mockSongs = {
@@ -56,17 +57,15 @@ const generateBeatPoints = (songId: string) => {
     // 只生成部分节拍点（约1/3），使游戏更有挑战性
     if (Math.random() > 0.3) continue;
     
-    // 生成随机位置
-    const x = (Math.random() - 0.5) * 4; // -2 到 2
-    const y = Math.random() * 2 + 0.5;   // 0.5 到 2.5
-    const z = -5;
+    // 生成随机位置（覆盖整个演奏区，而不是只在屏幕上方一条）
+    const { x, y, z } = randomPlayPosition();
     
     // 随机颜色
     const colors = ['#00f3ff', '#ff00ff', '#00ff9f'];
     const color = colors[Math.floor(Math.random() * colors.length)];
     
-    // 随机大小
-    const size = 0.2 + Math.random() * 0.2; // 0.2 到 0.4
+    // 随机大小（取景变近后球体在画面上更大，这里适当缩小）
+    const size = 0.16 + Math.random() * 0.16; // 0.16 到 0.32
     
     beatPoints.push({
       time: i * beatInterval,
@@ -317,7 +316,7 @@ const GamePage: React.FC = () => {
       
       {/* 3D场景 */}
       <div className="absolute inset-0">
-        <Canvas shadows camera={{ position: [0, 1, 2], fov: 75 }}>
+        <Canvas shadows camera={{ position: [0, 0, CAMERA_Z], fov: CAMERA_FOV }}>
           {!isLoading && (
             <GameScene 
               beatMap={beatPoints}
